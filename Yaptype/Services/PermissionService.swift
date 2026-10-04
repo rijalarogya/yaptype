@@ -169,24 +169,12 @@ final class PermissionService: ObservableObject {
     private func readAccessibilityGranted() -> Bool {
         if AXIsProcessTrusted() { return true }
         let promptOff = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false] as CFDictionary
-        if AXIsProcessTrustedWithOptions(promptOff) { return true }
-
-        let system = AXUIElementCreateSystemWide()
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(
-            system,
-            kAXFocusedApplicationAttribute as CFString,
-            &value
-        )
-        return result == .success || result == .noValue
+        return AXIsProcessTrustedWithOptions(promptOff)
     }
 
     private func readInputMonitoringGranted() -> Bool {
         if CGPreflightListenEventAccess() { return true }
-        if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted {
-            return true
-        }
-        return HotkeyService.shared.hasEventTap
+        return IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
     }
 
     private func makeHint() -> String? {

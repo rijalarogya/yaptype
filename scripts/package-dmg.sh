@@ -94,4 +94,6 @@ hdiutil create \
   -format UDZO \
   "$DMG"
 
+cp -f "$DMG" "$DIST/Yaptype.dmg"
 echo "Created $DMG"
+echo "Created $DIST/Yaptype.dmg"

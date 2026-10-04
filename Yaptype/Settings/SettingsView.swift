@@ -114,6 +114,11 @@ struct GeneralSettingsView: View {
                         GhostButton(title: "Accessibility settings") { permissions.openAccessibilitySettings() }
                         GhostButton(title: "Input Monitoring") { permissions.openInputMonitoringSettings() }
                     }
+                    if !permissions.accessibilityGranted {
+                        Text("The dictation hotkey only works in other apps after Accessibility is granted for this exact copy. Turn it on, then quit and reopen.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                     if !permissions.accessibilityGranted || !permissions.inputMonitoringGranted {
                         OrangeButton(title: "Quit & Reopen Yaptype") {
                             permissions.relaunch()

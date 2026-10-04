@@ -63,14 +63,18 @@ final class DictationPipeline: ObservableObject {
     private var finishing = false
     private var workTask: Task<Void, Never>?
     private var destination: DictationDestination = .paste
+    private var hotkeyPressedAt: Date?
+    private var ignoreNextHotkeyRelease = false
+    private let tapThreshold: TimeInterval = 0.32
 
     func start() {
         permissions.refresh()
         rewrite.refreshAvailability()
-        hotkey.onPress = { [weak self] in self?.beginRecording() }
-        hotkey.onRelease = { [weak self] in self?.finishRecording() }
+        hotkey.onPress = { [weak self] in self?.handleHotkeyPress() }
+        hotkey.onRelease = { [weak self] in self?.handleHotkeyRelease() }
         hotkey.onCancel = { [weak self] in self?.cancel() }
         permissions.onChange = { [weak self] in
+            self?.restartHotkey()
             self?.refreshStatus()
         }
         hotkey.start(preset: settings.hotkey)
@@ -119,6 +123,43 @@ final class DictationPipeline: ObservableObject {
         refreshStatus()
     }
 
+    func toggleRecording(into destination: DictationDestination) {
+        switch phase {
+        case .recording:
+            finishRecording()
+        case .preparing, .transcribing, .rewriting, .inserting:
+            cancel()
+        default:
+            finishing = false
+            beginRecording(into: destination)
+        }
+    }
+
+    func handleHotkeyPress() {
+        if phase == .recording {
+            ignoreNextHotkeyRelease = true
+            finishRecording()
+            return
+        }
+        ignoreNextHotkeyRelease = false
+        hotkeyPressedAt = Date()
+        beginRecording(into: .paste)
+    }
+
+    func handleHotkeyRelease() {
+        if ignoreNextHotkeyRelease {
+            ignoreNextHotkeyRelease = false
+            return
+        }
+        guard phase == .recording else { return }
+        let held = Date().timeIntervalSince(hotkeyPressedAt ?? .distantPast)
+        if held < tapThreshold {
+            statusMessage = "Listening. Tap \(settings.hotkey.title) again when you finish."
+            return
+        }
+        finishRecording()
+    }
+
     func beginRecording(into destination: DictationDestination = .paste) {
         if FileTranscriptionService.shared.isWorking {
             showError("Wait for the file transcription to finish.")
@@ -147,7 +188,8 @@ final class DictationPipeline: ObservableObject {
         }
         if destination == .paste {
             guard permissions.accessibilityGranted else {
-                showError("macOS is still blocking this Yaptype copy. In Accessibility, select Yaptype, click −, add /Applications/Yaptype.app, then Quit & Reopen.")
+                permissions.requestAccessibility(openSettings: true)
+                showError("Turn on Accessibility for /Applications/Yaptype.app, then Quit & Reopen. The hotkey cannot reach Google Docs or Cursor until that copy is trusted.")
                 return
             }
         }
@@ -264,6 +306,8 @@ final class DictationPipeline: ObservableObject {
         stopPreparingClock()
         _ = audio.stop()
         finishing = false
+        ignoreNextHotkeyRelease = false
+        hotkeyPressedAt = nil
         resetToIdle()
     }
 

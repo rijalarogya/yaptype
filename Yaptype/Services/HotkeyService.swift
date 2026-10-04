@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
@@ -24,13 +25,12 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
 
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var tapThread: Thread?
-    private var tapRunLoop: CFRunLoop?
     private var preset: HotkeyPreset = .rightOption
     private let stateLock = NSLock()
     private var pressed = false
     private var globalMonitor: Any?
     private var localMonitor: Any?
+    private var watchdog: Timer?
 
     func start(preset: HotkeyPreset) {
         stop()
@@ -41,26 +41,43 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
             (1 << CGEventType.flagsChanged.rawValue)
             | (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
-
         let pointer = Unmanaged.passUnretained(self).toOpaque()
-        // defaultTap is gated by Accessibility. listenOnly is gated by Input Monitoring.
-        if !installTap(options: .defaultTap, mask: mask, pointer: pointer) {
-            _ = installTap(options: .listenOnly, mask: mask, pointer: pointer)
+        let trusted = AXIsProcessTrusted()
+        let canListen = CGPreflightListenEventAccess()
+
+        // The tap must live on the main run loop. A background-thread tap
+        // often only receives keys while Yaptype is the front app.
+        if trusted {
+            _ = installTap(location: .cghidEventTap, options: .defaultTap, mask: mask, pointer: pointer)
+                || installTap(location: .cgSessionEventTap, options: .defaultTap, mask: mask, pointer: pointer)
+        }
+        if tap == nil, canListen {
+            _ = installTap(location: .cghidEventTap, options: .listenOnly, mask: mask, pointer: pointer)
+                || installTap(location: .cgSessionEventTap, options: .listenOnly, mask: mask, pointer: pointer)
         }
 
-        // A live event tap already sees every key. Extra NSEvent monitors
-        // would fire the same press/release again.
-        if tap == nil {
-            startEventMonitors()
+        // Keep NSEvent monitors even when a tap exists. A listen-only tap
+        // can sit there without seeing keys in other apps; the global
+        // monitor is what makes Right Option work in Docs and Cursor.
+        startEventMonitors()
+
+        tapRunning = tap != nil || globalMonitor != nil
+        if tap != nil {
+            startWatchdog()
         }
-        if tap == nil, globalMonitor == nil {
-            lastError = "Yaptype needs Accessibility to listen for the dictation hotkey. If it is already on, remove old Yaptype rows and add this app, then quit and reopen."
+        if !trusted {
+            lastError = "Yaptype can only hear the hotkey inside its own window until Accessibility is granted for /Applications/Yaptype.app."
         }
     }
 
-    private func installTap(options: CGEventTapOptions, mask: Int, pointer: UnsafeMutableRawPointer) -> Bool {
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
+    private func installTap(
+        location: CGEventTapLocation,
+        options: CGEventTapOptions,
+        mask: Int,
+        pointer: UnsafeMutableRawPointer
+    ) -> Bool {
+        guard let created = CGEvent.tapCreate(
+            tap: location,
             place: .headInsertEventTap,
             options: options,
             eventsOfInterest: CGEventMask(mask),
@@ -70,48 +87,49 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
             return false
         }
 
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: created, enable: true)
+
         stateLock.lock()
-        self.tap = tap
-        stateLock.unlock()
-
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        tap = created
         runLoopSource = source
-        tapRunning = true
-
-        let thread = Thread { [weak self] in
-            self?.tapRunLoop = CFRunLoopGetCurrent()
-            if let source {
-                CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-            }
-            CGEvent.tapEnable(tap: tap, enable: true)
-            CFRunLoopRun()
-            DispatchQueue.main.async {
-                self?.tapRunning = false
-            }
-        }
-        thread.name = "yaptype.hotkey"
-        thread.qualityOfService = .userInteractive
-        tapThread = thread
-        thread.start()
+        stateLock.unlock()
         return true
     }
 
     func stop() {
+        watchdog?.invalidate()
+        watchdog = nil
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }
-        if let runLoop = tapRunLoop {
-            CFRunLoopStop(runLoop)
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
         }
         stateLock.lock()
         tap = nil
-        stateLock.unlock()
         runLoopSource = nil
-        tapThread = nil
-        tapRunLoop = nil
+        stateLock.unlock()
         tapRunning = false
         stopEventMonitors()
         setPressed(false)
+    }
+
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            self?.reenableTapIfNeeded()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
+    }
+
+    private func reenableTapIfNeeded() {
+        guard let tap else { return }
+        if !CGEvent.tapIsEnabled(tap: tap) {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
     }
 
     private func startEventMonitors() {
@@ -123,9 +141,6 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             self?.handleNSEvent(event)
             return event
-        }
-        if globalMonitor != nil || localMonitor != nil {
-            tapRunning = true
         }
     }
 
@@ -146,8 +161,8 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
     }
 
     fileprivate func handle(event: CGEvent, type: CGEventType) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput, let tap {
-            CGEvent.tapEnable(tap: tap, enable: true)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            reenableTapIfNeeded()
             return Unmanaged.passUnretained(event)
         }
 
@@ -156,7 +171,7 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
 
         if type == .keyDown, keyCode == kVK_Escape, currentlyPressed || isEscapeEnabled {
             setPressed(false)
-            DispatchQueue.main.async { self.onCancel?() }
+            dispatch { self.onCancel?() }
             return nil
         }
 
@@ -166,16 +181,23 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
         case .press:
             if !currentlyPressed {
                 setPressed(true)
-                DispatchQueue.main.async { self.onPress?() }
+                dispatch { self.onPress?() }
             }
-            // Keep modifier state in sync with macOS so release events still arrive.
             return Unmanaged.passUnretained(event)
         case .release:
             if currentlyPressed {
                 setPressed(false)
-                DispatchQueue.main.async { self.onRelease?() }
+                dispatch { self.onRelease?() }
             }
             return Unmanaged.passUnretained(event)
+        }
+    }
+
+    private func dispatch(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
         }
     }
 
@@ -201,7 +223,7 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
         stateLock.lock()
         pressed = value
         stateLock.unlock()
-        DispatchQueue.main.async { self.isPressed = value }
+        dispatch { self.isPressed = value }
     }
 
     private enum Match {
