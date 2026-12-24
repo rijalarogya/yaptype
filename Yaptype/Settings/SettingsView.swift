@@ -107,7 +107,7 @@ struct GeneralSettingsView: View {
                     }
                     Divider().overlay(YaptypeTheme.line)
                     SettingsRow(title: "Input Monitoring") {
-                        StatusDot(ok: permissions.inputMonitoringGranted, label: permissions.inputMonitoringGranted ? "Granted" : "Missing")
+                        StatusDot(ok: permissions.inputMonitoringGranted, label: permissions.inputMonitoringGranted ? "Granted" : "Optional")
                     }
                     HStack {
                         GhostButton(title: "Microphone settings") { permissions.openMicrophoneSettings() }
@@ -115,11 +115,11 @@ struct GeneralSettingsView: View {
                         GhostButton(title: "Input Monitoring") { permissions.openInputMonitoringSettings() }
                     }
                     if !permissions.accessibilityGranted {
-                        Text("The dictation hotkey only works in other apps after Accessibility is granted for this exact copy. Turn it on, then quit and reopen.")
+                        Text("For automatic typing, enable this copy in Privacy & Security → Device Control and Data Access (Accessibility).")
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                    if !permissions.accessibilityGranted || !permissions.inputMonitoringGranted {
+                    if !permissions.accessibilityGranted {
                         OrangeButton(title: "Quit & Reopen Yaptype") {
                             permissions.relaunch()
                         }

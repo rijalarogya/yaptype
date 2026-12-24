@@ -50,16 +50,6 @@ final class PermissionService: ObservableObject {
         hint = makeHint()
     }
 
-    func requestMissing() {
-        refresh()
-        if !accessibilityGranted {
-            requestAccessibility(openSettings: false)
-        }
-        if !inputMonitoringGranted {
-            requestInputMonitoring(openSettings: false)
-        }
-    }
-
     func requestMicrophone() async {
         if #available(macOS 14.0, *) {
             if await AVAudioApplication.requestRecordPermission() {
@@ -71,28 +61,6 @@ final class PermissionService: ObservableObject {
             }
         }
         refresh()
-    }
-
-    func requestMicrophoneIfNeeded() async {
-        await requestMicrophone()
-    }
-
-    func requestAccessibility(openSettings: Bool = true) {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
-        refresh()
-        if !accessibilityGranted, openSettings {
-            openAccessibilitySettings()
-        }
-    }
-
-    func requestInputMonitoring(openSettings: Bool = true) {
-        _ = CGRequestListenEventAccess()
-        _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
-        refresh()
-        if !inputMonitoringGranted, openSettings {
-            openInputMonitoringSettings()
-        }
     }
 
     func openMicrophoneSettings() {
@@ -167,9 +135,7 @@ final class PermissionService: ObservableObject {
     }
 
     private func readAccessibilityGranted() -> Bool {
-        if AXIsProcessTrusted() { return true }
-        let promptOff = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false] as CFDictionary
-        return AXIsProcessTrustedWithOptions(promptOff)
+        AXIsProcessTrusted()
     }
 
     private func readInputMonitoringGranted() -> Bool {
@@ -189,7 +155,7 @@ final class PermissionService: ObservableObject {
             return "Turn on Microphone for Yaptype in System Settings."
         }
         return """
-        System Settings can show Yaptype as On for an older copy. This app is \(runningPath). In Accessibility (and Input Monitoring), select Yaptype, click −, click +, add that app, then Quit & Reopen.
+        If Yaptype is already enabled, quit and reopen it. If access is still missing, remove the old entry and add \(runningPath) in Accessibility.
         """
     }
 

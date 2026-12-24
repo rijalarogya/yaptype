@@ -19,7 +19,7 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     permissionCard(
                         title: "Microphone",
-                        detail: "Yaptype records only while you hold the hotkey. Audio never leaves this Mac.",
+                        detail: "Tap or hold the hotkey to dictate. Audio never leaves this Mac.",
                         granted: permissions.microphoneGranted,
                         actionTitle: permissions.microphoneGranted ? "Granted" : "Allow microphone"
                     ) {
@@ -28,11 +28,11 @@ struct OnboardingView: View {
 
                     permissionCard(
                         title: "Accessibility",
-                        detail: "Needed to type into the app you are already in. If System Settings already shows Yaptype on, it is an older copy: select Yaptype, click −, click +, add /Applications/Yaptype.app, then Quit & Reopen.",
+                        detail: "Lets Yaptype type into Google Docs, Cursor, and other apps. Enable Yaptype in System Settings. If already enabled, quit and reopen Yaptype.",
                         granted: permissions.accessibilityGranted,
                         actionTitle: permissions.accessibilityGranted ? "Granted" : "Allow Accessibility"
                     ) {
-                        permissions.requestAccessibility()
+                        permissions.openAccessibilitySettings()
                     }
 
                     modelCard
@@ -41,7 +41,7 @@ struct OnboardingView: View {
             }
             Divider()
             HStack {
-                Text("Hold \(settings.hotkey.title) after setup. Esc cancels a take.")
+                Text("Tap or hold \(settings.hotkey.title) after setup. Esc cancels a take.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -52,7 +52,7 @@ struct OnboardingView: View {
                     pipeline.refreshStatus()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!permissions.allGranted || !models.installedIDs.contains(settings.selectedModelID))
+                .disabled(!permissions.microphoneGranted || !models.installedIDs.contains(settings.selectedModelID))
             }
             .padding(20)
         }

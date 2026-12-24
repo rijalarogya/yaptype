@@ -16,25 +16,7 @@ struct YaptypeApp: App {
     @StateObject private var files = FileTranscriptionService.shared
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuBarView()
-                .environmentObject(settings)
-                .environmentObject(pipeline)
-                .environmentObject(permissions)
-                .environmentObject(models)
-                .environmentObject(history)
-                .environmentObject(rewrite)
-                .environmentObject(transcription)
-                .environmentObject(navigation)
-                .environmentObject(notes)
-                .environmentObject(files)
-        } label: {
-            Image(systemName: menuIcon)
-                .symbolRenderingMode(.hierarchical)
-        }
-        .menuBarExtraStyle(.menu)
-
-        Window("Yaptype", id: "main") {
+        Window("Yaptype", id: YaptypeWindows.id) {
             RootView()
                 .environmentObject(settings)
                 .environmentObject(pipeline)
@@ -51,6 +33,26 @@ struct YaptypeApp: App {
         }
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1180, height: 760)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+        }
+
+        MenuBarExtra {
+            MenuBarView()
+                .environmentObject(settings)
+                .environmentObject(pipeline)
+                .environmentObject(permissions)
+                .environmentObject(models)
+                .environmentObject(history)
+                .environmentObject(rewrite)
+                .environmentObject(transcription)
+                .environmentObject(navigation)
+                .environmentObject(notes)
+                .environmentObject(files)
+        } label: {
+            MenuBarLabel(systemImage: menuIcon)
+        }
+        .menuBarExtraStyle(.menu)
 
         Settings {
             SettingsView()
@@ -79,8 +81,10 @@ struct YaptypeApp: App {
     }
 }
 
+@MainActor
 final class YaptypeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard NSClassFromString("XCTestCase") == nil else { return }
         if AppInstaller.relocateToApplicationsIfNeeded() {
             return
         }
@@ -89,36 +93,33 @@ final class YaptypeAppDelegate: NSObject, NSApplicationDelegate {
         ModelManager.shared.refreshInstalled()
         RewriteService.shared.refreshAvailability()
         DictationPipeline.shared.start()
-        Task { @MainActor in
-            await PermissionService.shared.requestMicrophoneIfNeeded()
-            PermissionService.shared.requestMissing()
-        }
 
-        if AppSettings.shared.hasCompletedOnboarding {
-            NSApp.setActivationPolicy(.regular)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                self.openMainWindow()
-            }
-        } else {
-            NSApp.setActivationPolicy(.regular)
-            NSApp.activate(ignoringOtherApps: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                self.openMainWindow()
-            }
+        NSApp.setActivationPolicy(.regular)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            YaptypeWindows.requestOpen()
         }
     }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openMainWindow()
-        return true
+        YaptypeWindows.requestOpen()
+        return false
     }
 
-    private func openMainWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "Yaptype" }) {
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            NSApp.windows.first?.makeKeyAndOrderFront(nil)
-        }
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let item = NSMenuItem(
+            title: "Open Yaptype",
+            action: #selector(openFromDockMenu),
+            keyEquivalent: ""
+        )
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func openFromDockMenu() {
+        YaptypeWindows.requestOpen()
     }
 }

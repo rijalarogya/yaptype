@@ -10,6 +10,32 @@ struct DiagnosticsView: View {
     @EnvironmentObject private var permissions: PermissionService
     @ObservedObject private var hotkey = HotkeyService.shared
 
+    @State private var probeStatus = "Click Test typing, then focus an empty text box in another app within five seconds."
+    @State private var probe: Task<Void, Never>?
+
+    private func testTyping() {
+        probe = Task { @MainActor in
+            defer { probe = nil }
+            do {
+                for second in (1...5).reversed() {
+                    probeStatus = "Focus an empty text box. Typing “Yaptype test” in \(second)s."
+                    try await Task.sleep(for: .seconds(1))
+                }
+                let inserter = TextInsertionService()
+                guard !NSApp.isActive, pipeline.phase == .idle, inserter.rememberEmptyField() else {
+                    probeStatus = "No empty, readable text field detected. Nothing sent."
+                    return
+                }
+                try await inserter.insert("Yaptype test")
+                probeStatus = "Check the field for “Yaptype test”."
+            } catch is CancellationError {
+                probeStatus = "Test cancelled."
+            } catch {
+                probeStatus = error.localizedDescription
+            }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -55,7 +81,8 @@ struct DiagnosticsView: View {
                         metric("Rewrite engine", rewrite.lastEngineName)
                         labeledStatus("Accessibility", ok: permissions.accessibilityGranted)
                         labeledStatus("Input Monitoring", ok: permissions.inputMonitoringGranted)
-                        labeledStatus("Hotkey tap", ok: hotkey.tapRunning, on: "Running", off: "Stopped")
+                        labeledStatus("Hotkey tap", ok: hotkey.hasEventTap, on: "Running", off: "Stopped")
+                        labeledStatus("⌃⌘Y", ok: hotkey.backupRegistered, on: "Registered", off: "Unavailable")
                         metric("Installed models", "\(models.installedIDs.count)")
                     }
                 }
@@ -64,7 +91,11 @@ struct DiagnosticsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Target", systemImage: "scope")
                             .font(.system(size: 16))
-                        Text("On Apple Silicon with Large v3 Turbo prewarmed, a short utterance should land in the focused field within about a second.")
+                        GhostButton(title: probe == nil ? "Test typing" : "Cancel test") {
+                            if let probe { probe.cancel() } else { testTyping() }
+                        }
+                        .disabled(!permissions.accessibilityGranted)
+                        Text(probeStatus)
                             .font(.system(size: 13))
                             .foregroundStyle(YaptypeTheme.muted)
                     }
@@ -73,6 +104,7 @@ struct DiagnosticsView: View {
             .padding(28)
         }
         .background(YaptypeTheme.canvas)
+        .onDisappear { probe?.cancel() }
     }
 
     private var whisperModelLabel: String {

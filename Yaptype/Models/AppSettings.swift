@@ -25,12 +25,12 @@ enum HotkeyPreset: String, CaseIterable, Identifiable, Codable {
 
     var hint: String {
         switch self {
-        case .rightOption: "Hold Right Option to dictate"
-        case .leftOption: "Hold Left Option to dictate"
-        case .rightShift: "Hold Right Shift to dictate"
-        case .rightCommand: "Hold Right Command to dictate"
-        case .functionF5: "Hold F5 to dictate"
-        case .controlSpace: "Hold Control + Space to dictate"
+        case .rightOption: "Tap or hold Right Option to dictate"
+        case .leftOption: "Tap or hold Left Option to dictate"
+        case .rightShift: "Tap or hold Right Shift to dictate"
+        case .rightCommand: "Tap or hold Right Command to dictate"
+        case .functionF5: "Tap or hold F5 to dictate"
+        case .controlSpace: "Tap or hold Control + Space to dictate"
         }
     }
 }

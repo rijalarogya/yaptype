@@ -43,7 +43,7 @@ final class TranscriptionService: ObservableObject {
         }
 
         let compiling = await runtime.isCompiling()
-        isLoading = !(isReady || compiling)
+        isLoading = compiling
     }
 
     func transcribe(
@@ -80,7 +80,8 @@ final class TranscriptionService: ObservableObject {
         if loadedModelID != modelID || !isReady {
             await prewarm(modelID: modelID)
         }
-        guard isReady else {
+        try Task.checkCancellation()
+        guard isReady, loadedModelID == modelID else {
             throw TranscriptionError.stillCompiling
         }
 
@@ -149,7 +150,7 @@ enum TranscriptionError: LocalizedError {
         case .modelMissing(let id):
             "Whisper model “\(id)” is not downloaded yet."
         case .emptyAudio:
-            "That recording was too short. Hold the key, speak a sentence, then release."
+            "That recording was too short. Tap to start, speak, then tap again to finish."
         case .noSpeech:
             "No speech detected. Check the microphone and try again."
         case .stillCompiling:
@@ -167,6 +168,7 @@ enum TranscriptionError: LocalizedError {
 actor WhisperRuntime {
     private var pipe: WhisperKit?
     private var loadedModelID: String?
+    private var loadingID: String?
     private var loadTask: Task<WhisperKit, Error>?
     private var transcribeTask: Task<TranscriptionOutput, Error>?
 
@@ -181,6 +183,7 @@ actor WhisperRuntime {
             return
         }
         if let loadTask {
+            guard loadingID == modelID else { throw TranscriptionError.stillCompiling }
             let loaded = try await loadTask.value
             pipe = loaded
             loadedModelID = modelID
@@ -194,7 +197,9 @@ actor WhisperRuntime {
                 downloadBase: downloadBase
             )
         }
+        loadingID = modelID
         loadTask = task
+        defer { loadingID = nil; loadTask = nil }
         do {
             let loaded = try await task.value
             pipe = loaded
@@ -228,6 +233,7 @@ actor WhisperRuntime {
             throw TranscriptionError.stillCompiling
         }
 
+        try Task.checkCancellation()
         transcribeTask?.cancel()
         let kit = pipe
         let task = Task.detached(priority: .userInitiated) {
@@ -240,8 +246,12 @@ actor WhisperRuntime {
             )
         }
         transcribeTask = task
-        defer { transcribeTask = nil }
-        return try await task.value
+        defer { if transcribeTask == task { transcribeTask = nil } }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func cancelTranscription() {

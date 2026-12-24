@@ -116,6 +116,7 @@ struct OrangeButton: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .background(YaptypeTheme.orange, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }

@@ -12,6 +12,18 @@ struct RootView: View {
                 OnboardingView()
             }
         }
+        .background(OpenMainWindowListener())
+        .background(WindowTitleFix())
+    }
+}
+
+struct MenuBarLabel: View {
+    let systemImage: String
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .accessibilityLabel("Yaptype")
+            .overlay(OpenMainWindowListener())
     }
 }
 
@@ -20,22 +32,24 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        Button(pipeline.phase == .recording ? "Stop Dictating" : (pipeline.phase.isBusy && !pipeline.phase.isError ? "Cancel Dictation" : "Start Dictating")) {
+            pipeline.toggleRecording(into: .paste)
+        }
+        .keyboardShortcut("d")
+
         Button("Open Yaptype") {
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "main")
+            openInterface()
         }
         .keyboardShortcut("o")
 
         Button("Note Taker") {
             AppNavigation.shared.go(.noteTaker)
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "main")
+            openInterface()
         }
 
         Button("Transcribe a file…") {
             AppNavigation.shared.chooseFile()
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "main")
+            openInterface()
         }
 
         Divider()
@@ -52,8 +66,7 @@ struct MenuBarView: View {
 
         Button("Settings…") {
             AppNavigation.shared.go(.general)
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "main")
+            openInterface()
         }
         .keyboardShortcut(",")
 
@@ -63,5 +76,30 @@ struct MenuBarView: View {
             NSApp.terminate(nil)
         }
         .keyboardShortcut("q")
+    }
+
+    private func openInterface() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if YaptypeWindows.bringMainToFront() { return }
+        openWindow(id: YaptypeWindows.id)
+        DispatchQueue.main.async {
+            YaptypeWindows.bringMainToFront()
+        }
+    }
+}
+
+private struct WindowTitleFix: View {
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onAppear {
+                DispatchQueue.main.async {
+                    YaptypeWindows.tagMainWindow(
+                        NSApp.windows.first(where: YaptypeWindows.isMainInterface)
+                    )
+                }
+            }
     }
 }

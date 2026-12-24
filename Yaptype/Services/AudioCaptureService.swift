@@ -21,7 +21,6 @@ final class AudioCaptureService: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var samples: [Float] = []
-    private var converter: AVAudioConverter?
     private var startedAt: Date?
     private var latestLevel: Float = 0
     private var tapInstalled = false
@@ -59,7 +58,7 @@ final class AudioCaptureService: @unchecked Sendable {
             throw AudioCaptureError.invalidFormat
         }
 
-        converter = AVAudioConverter(from: inputFormat, to: outputFormat)
+        guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else { throw AudioCaptureError.invalidFormat }
         if clearing {
             startedAt = Date()
             frozenElapsed = nil
@@ -71,12 +70,17 @@ final class AudioCaptureService: @unchecked Sendable {
         }
 
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            self?.append(buffer: buffer, outputFormat: outputFormat)
+            self?.append(buffer: buffer, outputFormat: outputFormat, converter: converter)
         }
         tapInstalled = true
 
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            stopAndClear()
+            throw error
+        }
     }
 
     func pauseCapture() {
@@ -90,7 +94,6 @@ final class AudioCaptureService: @unchecked Sendable {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        converter = nil
         lock.lock()
         latestLevel = 0
         lock.unlock()
@@ -124,7 +127,6 @@ final class AudioCaptureService: @unchecked Sendable {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        converter = nil
 
         lock.lock()
         let captured = samples
@@ -152,8 +154,7 @@ final class AudioCaptureService: @unchecked Sendable {
         frozenElapsed = nil
     }
 
-    private func append(buffer: AVAudioPCMBuffer, outputFormat: AVAudioFormat) {
-        guard let converter else { return }
+    private func append(buffer: AVAudioPCMBuffer, outputFormat: AVAudioFormat, converter: AVAudioConverter) {
 
         let ratio = outputFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
@@ -171,7 +172,6 @@ final class AudioCaptureService: @unchecked Sendable {
             return buffer
         }
         converter.convert(to: converted, error: &error, withInputFrom: inputBlock)
-        converter.reset()
         guard error == nil, let channel = converted.floatChannelData?[0] else { return }
 
         let frameCount = Int(converted.frameLength)

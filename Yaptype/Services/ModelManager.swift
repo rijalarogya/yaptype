@@ -14,12 +14,38 @@ final class ModelManager: ObservableObject {
     let mlxDownloadBase: URL
     private var folderCache: [String: URL] = [:]
 
+    // Opt in locally by provisioning a separate model archive with a marker.
+    // Restore only missing directories on reinstall. Never replace a live library.
+    static func restorePersonalModels(support: URL) throws {
+        let archive = support.appendingPathComponent("Local Speech Assets")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: archive.appendingPathComponent(".restore-yaptype").path) else { return }
+        let root = support.appendingPathComponent("Yaptype")
+        for name in ["Models", "MLX"] {
+            let source = archive.appendingPathComponent(name)
+            let destination = root.appendingPathComponent(name)
+            guard !fm.fileExists(atPath: destination.path), fm.fileExists(atPath: source.path) else { continue }
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let staging = root.appendingPathComponent(".restore-" + UUID().uuidString)
+            defer { try? fm.removeItem(at: staging) }
+            try fm.copyItem(at: source, to: staging)
+            try fm.moveItem(at: staging, to: destination)
+        }
+    }
+
     init() {
         let root = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Yaptype", isDirectory: true)
         downloadBase = root.appendingPathComponent("Models", isDirectory: true)
         mlxDownloadBase = root.appendingPathComponent("MLX", isDirectory: true)
+        do {
+            try Self.restorePersonalModels(support: root.deletingLastPathComponent())
+        } catch {
+            lastError = error.localizedDescription
+            refreshInstalled()
+            return
+        }
         try? FileManager.default.createDirectory(at: downloadBase, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: mlxDownloadBase, withIntermediateDirectories: true)
         refreshInstalled()
@@ -156,7 +182,8 @@ final class ModelManager: ObservableObject {
         let fm = FileManager.default
         let encoder = url.appendingPathComponent("AudioEncoder.mlmodelc")
         let mel = url.appendingPathComponent("MelSpectrogram.mlmodelc")
-        return fm.fileExists(atPath: encoder.path) && fm.fileExists(atPath: mel.path)
+        return fm.fileExists(atPath: url.appendingPathComponent("TextDecoder.mlmodelc").path)
+            && fm.fileExists(atPath: encoder.path) && fm.fileExists(atPath: mel.path)
     }
 
     func installedStorageBytes() -> Int64 {

@@ -29,6 +29,11 @@ enum DictationPhase: Equatable {
         }
     }
 
+    var isError: Bool {
+        if case .error = self { return true }
+        return false
+    }
+
     var isBusy: Bool {
         switch self {
         case .idle: false
@@ -63,15 +68,15 @@ final class DictationPipeline: ObservableObject {
     private var finishing = false
     private var workTask: Task<Void, Never>?
     private var destination: DictationDestination = .paste
-    private var hotkeyPressedAt: Date?
+    private var hotkeyPressedAt: TimeInterval?
     private var ignoreNextHotkeyRelease = false
     private let tapThreshold: TimeInterval = 0.32
 
     func start() {
         permissions.refresh()
         rewrite.refreshAvailability()
-        hotkey.onPress = { [weak self] in self?.handleHotkeyPress() }
-        hotkey.onRelease = { [weak self] in self?.handleHotkeyRelease() }
+        hotkey.onPress = { [weak self] in self?.handleHotkeyPress(at: $0) }
+        hotkey.onRelease = { [weak self] in self?.handleHotkeyRelease(at: $0) }
         hotkey.onCancel = { [weak self] in self?.cancel() }
         permissions.onChange = { [weak self] in
             self?.restartHotkey()
@@ -119,6 +124,7 @@ final class DictationPipeline: ObservableObject {
     }
 
     func restartHotkey() {
+        if phase == .recording, hotkeyPressedAt != nil { finishRecording() }
         hotkey.start(preset: settings.hotkey)
         refreshStatus()
     }
@@ -130,29 +136,34 @@ final class DictationPipeline: ObservableObject {
         case .preparing, .transcribing, .rewriting, .inserting:
             cancel()
         default:
-            finishing = false
             beginRecording(into: destination)
         }
     }
 
-    func handleHotkeyPress() {
+    static func hotkeyDestination(active: Bool, page: AppPage) -> DictationDestination {
+        active && page == .home ? .scratch : .paste
+    }
+
+    func handleHotkeyPress(at timestamp: TimeInterval) {
         if phase == .recording {
             ignoreNextHotkeyRelease = true
             finishRecording()
             return
         }
         ignoreNextHotkeyRelease = false
-        hotkeyPressedAt = Date()
-        beginRecording(into: .paste)
+        hotkeyPressedAt = timestamp
+        beginRecording(into: Self.hotkeyDestination(active: NSApp.isActive, page: AppNavigation.shared.page))
     }
 
-    func handleHotkeyRelease() {
+    func handleHotkeyRelease(at timestamp: TimeInterval) {
         if ignoreNextHotkeyRelease {
             ignoreNextHotkeyRelease = false
             return
         }
         guard phase == .recording else { return }
-        let held = Date().timeIntervalSince(hotkeyPressedAt ?? .distantPast)
+        guard let start = hotkeyPressedAt else { return }
+        hotkeyPressedAt = nil
+        let held = timestamp - start
         if held < tapThreshold {
             statusMessage = "Listening. Tap \(settings.hotkey.title) again when you finish."
             return
@@ -161,6 +172,9 @@ final class DictationPipeline: ObservableObject {
     }
 
     func beginRecording(into destination: DictationDestination = .paste) {
+        guard phase == .idle || isRecoverableError else { return }
+        workTask?.cancel()
+        finishing = false
         if FileTranscriptionService.shared.isWorking {
             showError("Wait for the file transcription to finish.")
             return
@@ -175,7 +189,6 @@ final class DictationPipeline: ObservableObject {
         }
         permissions.refresh()
         useInstalledModelIfNeeded()
-        guard !finishing, phase == .idle || isRecoverableError else { return }
         if settings.language.needsMultilingualModel,
            WhisperModelSpec.preferredMultilingual(installed: models.installedIDs) == nil {
             showError("Download a multilingual Whisper model in Settings. English-only models cannot autodetect.")
@@ -185,13 +198,6 @@ final class DictationPipeline: ObservableObject {
         if AppInstaller.isRunningFromInstaller {
             showError("Yaptype is still on the installer disk. Quit, then open it from Applications.")
             return
-        }
-        if destination == .paste {
-            guard permissions.accessibilityGranted else {
-                permissions.requestAccessibility(openSettings: true)
-                showError("Turn on Accessibility for /Applications/Yaptype.app, then Quit & Reopen. The hotkey cannot reach Google Docs or Cursor until that copy is trusted.")
-                return
-            }
         }
         guard models.installedIDs.contains(settings.selectedModelID) else {
             showError("Download a Whisper model in Settings first.")
@@ -214,20 +220,21 @@ final class DictationPipeline: ObservableObject {
         guard phase == .recording, !finishing else { return }
         finishing = true
         stopMetering()
+        applyPhase(transcription.isReady ? .transcribing : .preparing)
         let captured = audio.stop()
 
         workTask?.cancel()
         workTask = Task { [weak self] in
-            guard let self else { return }
-            defer { self.finishing = false }
+            guard let self, !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { self.finishing = false } }
             do {
                 var timing = TimingSample(audioSeconds: captured.seconds)
                 if !self.transcription.isReady {
                     self.applyPhase(.preparing)
                     self.startPreparingClock()
                     await self.transcription.prewarm(modelID: self.settings.selectedModelID)
-                    self.stopPreparingClock()
                     try Task.checkCancellation()
+                    self.stopPreparingClock()
                     guard self.transcription.isReady else {
                         throw TranscriptionError.stillCompiling
                     }
@@ -252,10 +259,16 @@ final class DictationPipeline: ObservableObject {
 
                 self.applyPhase(.inserting)
                 let insertStart = Date()
+                var insertionFailed = false
                 if self.destination == .scratch {
                     self.appendScratch(polished.text)
                 } else {
-                    try await self.inserter.insert(polished.text)
+                    do {
+                        try await self.inserter.insert(polished.text)
+                    } catch {
+                        try Task.checkCancellation()
+                        insertionFailed = true
+                    }
                 }
                 timing.insertMs = Date().timeIntervalSince(insertStart) * 1000
                 self.lastTiming = timing
@@ -276,9 +289,14 @@ final class DictationPipeline: ObservableObject {
                 )
 
                 self.resetToIdle()
+                if insertionFailed {
+                    self.statusMessage = "Insertion failed. Open History to recover this take."
+                    self.showError("Check History")
+                }
             } catch is CancellationError {
-                self.resetToIdle()
+                if !Task.isCancelled { self.resetToIdle() }
             } catch let error as TranscriptionError {
+                guard !Task.isCancelled else { return }
                 if case .cancelled = error {
                     self.resetToIdle()
                 } else {
@@ -289,6 +307,7 @@ final class DictationPipeline: ObservableObject {
                     }
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 self.applyPhase(.error(error.localizedDescription))
                 try? await Task.sleep(for: .seconds(2.2))
                 if !Task.isCancelled {
@@ -301,10 +320,9 @@ final class DictationPipeline: ObservableObject {
     func cancel() {
         workTask?.cancel()
         workTask = nil
-        transcription.cancelTranscription()
+        if phase == .recording { _ = audio.stop() }
         stopMetering()
         stopPreparingClock()
-        _ = audio.stop()
         finishing = false
         ignoreNextHotkeyRelease = false
         hotkeyPressedAt = nil
@@ -344,7 +362,7 @@ final class DictationPipeline: ObservableObject {
         workTask?.cancel()
         workTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
-            guard let self, case .error = self.phase else { return }
+            guard !Task.isCancelled, let self, case .error = self.phase else { return }
             self.resetToIdle()
         }
     }
@@ -414,9 +432,10 @@ final class DictationPipeline: ObservableObject {
         let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.phase == .recording else { return }
-                self.audioLevel = self.audio.level
+                let peak = min(1, sqrt(self.audio.level * 3))
+                self.audioLevel += (peak - self.audioLevel) * (peak > self.audioLevel ? 0.6 : 0.18)
                 if self.destination == .paste {
-                    self.hud.show(phase: .recording, level: self.audio.level)
+                    self.hud.show(phase: .recording, level: self.audioLevel)
                 }
             }
         }
@@ -436,7 +455,9 @@ final class DictationPipeline: ObservableObject {
         } else if !permissions.microphoneGranted {
             statusMessage = "Turn on Microphone for Yaptype in System Settings."
         } else if !permissions.accessibilityGranted {
-            statusMessage = "Remove Yaptype from Accessibility, add /Applications/Yaptype.app, then Quit & Reopen."
+            statusMessage = hotkey.backupRegistered
+                ? "Enable Device Control for automatic typing. Until then, ⌃⌘Y saves to History."
+                : "Enable Device Control and Data Access for this copy to insert text automatically."
         } else if settings.language.needsMultilingualModel,
                   WhisperModelSpec.preferredMultilingual(installed: models.installedIDs) == nil {
             statusMessage = "Download a multilingual Whisper model in Settings."

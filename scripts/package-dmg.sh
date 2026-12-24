@@ -14,7 +14,7 @@ DERIVED="${DERIVED:-$ROOT/build}"
 APP_NAME="Yaptype"
 DIST="$ROOT/dist"
 STAGE="$DIST/stage"
-DMG="$DIST/Yaptype-0.1.0.dmg"
+DMG="$DIST/Yaptype-0.1.4.dmg"
 XCODE_APP="$DERIVED/Build/Products/$CONFIGURATION/$APP_NAME.app"
 SPM_APP="$ROOT/.build/Yaptype.app"
 
@@ -24,17 +24,13 @@ XCODEBUILD="${DEVELOPER_DIR}/usr/bin/xcodebuild"
 APP_PATH=""
 
     if "$XCODEBUILD" -scheme "$APP_NAME" -project Yaptype.xcodeproj -showBuildSettings >/dev/null 2>&1; then
-  SIGN_IDENTITY="-"
-  if SIGN_NAME="$("$ROOT/scripts/ensure-codesign-identity.sh")"; then
-    SIGN_IDENTITY="$SIGN_NAME"
-  fi
   "$XCODEBUILD" \
     -scheme "$APP_NAME" \
     -project Yaptype.xcodeproj \
     -configuration "$CONFIGURATION" \
     -destination 'generic/platform=macOS' \
     -derivedDataPath "$DERIVED" \
-    CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
+    CODE_SIGN_IDENTITY="-" \
     build
   APP_PATH="$XCODE_APP"
 else
@@ -64,16 +60,6 @@ else
   if [[ -d "$ROOT/Yaptype/Resources/Assets.xcassets" ]]; then
     cp -R "$ROOT/Yaptype/Resources/Assets.xcassets" "$SPM_APP/Contents/Resources/"
   fi
-  SIGN_IDENTITY="-"
-  if SIGN_NAME="$("$ROOT/scripts/ensure-codesign-identity.sh")"; then
-    SIGN_IDENTITY="$SIGN_NAME"
-  fi
-  echo "Signing with $SIGN_IDENTITY"
-  if ! codesign --force --sign "$SIGN_IDENTITY" --identifier app.yaptype.macos --entitlements "$ROOT/Yaptype/Resources/Yaptype.entitlements" "$SPM_APP"; then
-    echo "Stable identity failed; signing ad-hoc."
-    codesign --force --sign - --identifier app.yaptype.macos --entitlements "$ROOT/Yaptype/Resources/Yaptype.entitlements" "$SPM_APP"
-  fi
-  codesign -d -r- "$SPM_APP" || true
   APP_PATH="$SPM_APP"
 fi
 
@@ -82,6 +68,7 @@ if [[ ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 
+"$ROOT/scripts/sign-release.sh" "$APP_PATH"
 rm -rf "$DIST"
 mkdir -p "$STAGE"
 cp -R "$APP_PATH" "$STAGE/${APP_NAME}.app"

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HomeView: View {
+    @ObservedObject private var shortcuts = HotkeyService.shared
     @EnvironmentObject private var pipeline: DictationPipeline
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var models: ModelManager
@@ -21,7 +22,9 @@ struct HomeView: View {
                         Text(homeStatusTitle)
                             .font(.system(size: 22))
                             .foregroundStyle(YaptypeTheme.ink)
-                        Text("Speak here to try Yaptype, or hold your hotkey to type into another app.")
+                        Text(shortcuts.backupRegistered && !permissions.accessibilityGranted
+                            ? "Use your selected key or ⌃⌘Y to start and stop. Enable Device Control for typing in other apps."
+                            : "Tap or hold your hotkey here to dictate into this box or in another app to dictate there.")
                             .foregroundStyle(YaptypeTheme.muted)
                             .font(.system(size: 13.5))
 
@@ -202,7 +205,7 @@ struct HomeView: View {
                                 .foregroundStyle(YaptypeTheme.ink)
                             statusLine("Microphone", ok: permissions.microphoneGranted, on: "Ready", off: "Missing")
                             statusLine("Accessibility", ok: permissions.accessibilityGranted, on: "Granted", off: "Missing")
-                            statusLine("Input Monitoring", ok: permissions.inputMonitoringGranted, on: "Granted", off: "Missing")
+                            statusLine("Input Monitoring", ok: permissions.inputMonitoringGranted, on: "Granted", off: "Optional")
                             statusLine(
                                 "Model",
                                 ok: transcription.isReady || models.installedIDs.contains(settings.selectedModelID),
@@ -349,13 +352,6 @@ struct HomeView: View {
     }
 
     private func toggleDictation() {
-        switch pipeline.phase {
-        case .recording:
-            pipeline.finishRecording()
-        case .preparing, .transcribing, .rewriting, .inserting:
-            pipeline.cancel()
-        default:
-            pipeline.beginRecording(into: .scratch)
-        }
+        pipeline.toggleRecording(into: .scratch)
     }
 }

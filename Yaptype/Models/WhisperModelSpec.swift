@@ -38,6 +38,14 @@ struct WhisperModelSpec: Identifiable, Hashable, Sendable {
             englishOnly: false
         ),
         WhisperModelSpec(
+            id: "large-v3",
+            title: "Large v3",
+            subtitle: "Full multilingual model.",
+            approxBytes: 3_100_000_000,
+            recommended: false,
+            englishOnly: false
+        ),
+        WhisperModelSpec(
             id: "small",
             title: "Small",
             subtitle: "Lighter multilingual model.",
@@ -100,6 +108,7 @@ struct WhisperModelSpec: Identifiable, Hashable, Sendable {
         let order = [
             recommendedID,
             "large-v3-v20240930_626MB",
+            "large-v3",
             "small",
             "base",
             "tiny"

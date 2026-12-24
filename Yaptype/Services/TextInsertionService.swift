@@ -20,97 +20,73 @@ enum TextInsertionError: LocalizedError {
 final class TextInsertionService {
     private var targetApp: NSRunningApplication?
     private var targetElement: AXUIElement?
-    private var observer: NSObjectProtocol?
-
-    init() {
-        observer = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
-                return
-            }
-            Task { @MainActor in
-                self?.remember(app: app)
-            }
-        }
-        rememberTarget()
-    }
-
     func rememberTarget() {
-        if let app = NSWorkspace.shared.frontmostApplication {
-            remember(app: app)
-        }
-        if let element = copyFocusedElement(), !isYaptype(element) {
-            targetElement = element
-        }
+        targetApp = NSWorkspace.shared.frontmostApplication.flatMap { isYaptype($0) ? nil : $0 }
+        targetElement = targetApp == nil || !AXIsProcessTrusted() ? nil : copyFocusedElement()
     }
 
-    private func remember(app: NSRunningApplication) {
-        guard !isYaptype(app) else { return }
-        targetApp = app
+    func rememberEmptyField() -> Bool {
+        rememberTarget()
+        guard let field = targetElement, let role = field.copyString(kAXRoleAttribute),
+              role == kAXTextFieldRole || role == kAXTextAreaRole,
+              field.copyString(kAXValueAttribute) == "" else { return false }
+        return true
     }
 
     func insert(_ text: String) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw TextInsertionError.emptyText }
 
-        await activateTargetIfNeeded()
-        try? await Task.sleep(for: .milliseconds(40))
-
-        // Clipboard paste is the reliable path in Notes, Slack, editors, and
-        // most browsers. Accessibility writes often report success without
-        // changing the field — except Chrome's omnibox, which made us skip paste.
-        try insertWithClipboard(trimmed)
-        try? await Task.sleep(for: .milliseconds(90))
-
-        if fieldAlreadyContains(trimmed) {
-            return
+        try Task.checkCancellation()
+        guard AXIsProcessTrusted(), let app = targetApp, !app.isTerminated else {
+            throw TextInsertionError.pasteFailed
         }
-
-        // Only fall back to AX when we can read the field and paste did not land.
-        if canReadFocusedField(), let element = primaryElement() {
-            _ = writeSelectedText(element, trimmed)
+        let pid = app.processIdentifier
+        // Avoid sending a modified paste while the stop shortcut is still held.
+        for _ in 0..<40 {
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            if flags.intersection([.maskControl, .maskCommand, .maskAlternate, .maskShift]).isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
         }
+        try validateFocus(pid)
+        if let element = copyFocusedElement(),
+           element.copyString(kAXRoleAttribute) == kAXTextFieldRole ||
+           element.copyString(kAXRoleAttribute) == kAXTextAreaRole {
+            var writable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &writable) == .success,
+               writable.boolValue, let before = element.copyString(kAXValueAttribute) {
+                try validateFocus(pid)
+                if writeSelectedText(element, trimmed) {
+                    // Chromium can acknowledge an AX write without editing the field.
+                    // Retry only when the same readable field stayed unchanged.
+                    for _ in 0..<6 {
+                        try await Task.sleep(for: .milliseconds(50))
+                        guard let after = element.copyString(kAXValueAttribute) else { return }
+                        if after != before || before.contains(trimmed) { return }
+                    }
+                    try validateFocus(pid)
+                }
+            }
+        }
+        try await insertWithClipboard(trimmed, pid: pid)
     }
 
-    private func activateTargetIfNeeded() async {
-        guard let app = targetApp, !app.isTerminated else { return }
-        if app.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier {
-            return
+    private func validateFocus(_ pid: pid_t) throws {
+        try Task.checkCancellation()
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw TextInsertionError.pasteFailed
         }
-        if #available(macOS 14.0, *) {
-            _ = app.activate()
-        } else {
-            app.activate(options: [.activateIgnoringOtherApps])
+        let focused = copyFocusedElement()
+        if let targetElement, focused.map({ CFEqual($0, targetElement) }) != true {
+            throw TextInsertionError.pasteFailed
         }
-        try? await Task.sleep(for: .milliseconds(80))
-    }
-
-    private func primaryElement() -> AXUIElement? {
-        if let focused = copyFocusedElement(), !isYaptype(focused) {
-            return focused
+        if let focused {
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(focused, &owner) == .success, owner == pid,
+                  focused.copyString(kAXSubroleAttribute) != kAXSecureTextFieldSubrole else {
+                throw TextInsertionError.pasteFailed
+            }
         }
-        if let targetElement, !isYaptype(targetElement) {
-            return targetElement
-        }
-        return nil
-    }
-
-    private func candidateElements() -> [AXUIElement] {
-        [targetElement, copyFocusedElement()].compactMap { element in
-            guard let element, !isYaptype(element) else { return nil }
-            return element
-        }
-    }
-
-    private func canReadFocusedField() -> Bool {
-        candidateElements().contains { !$0.fieldValue.isEmpty }
-    }
-
-    private func fieldAlreadyContains(_ text: String) -> Bool {
-        candidateElements().contains { $0.fieldValue.contains(text) }
     }
 
     private func copyFocusedElement() -> AXUIElement? {
@@ -135,11 +111,16 @@ final class TextInsertionService {
         return status == .success
     }
 
-    private func insertWithClipboard(_ text: String) throws {
+    private func insertWithClipboard(_ text: String, pid: pid_t) async throws {
+        guard CGPreflightPostEventAccess() else { throw TextInsertionError.pasteFailed }
+        let field = copyFocusedElement()
+        let before = field?.copyString(kAXValueAttribute)
         let pasteboard = NSPasteboard.general
+        let initialOwner = pasteboard.changeCount
         let snapshot = snapshotPasteboard(pasteboard)
-        let changeCount = pasteboard.changeCount
+        try validateFocus(pid)
 
+        guard initialOwner == pasteboard.changeCount else { throw TextInsertionError.pasteFailed }
         pasteboard.clearContents()
         pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         guard pasteboard.setString(text, forType: .string) else {
@@ -147,12 +128,22 @@ final class TextInsertionService {
             throw TextInsertionError.pasteFailed
         }
 
-        try postPaste()
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            if pasteboard.changeCount == changeCount + 1 || pasteboard.string(forType: .string) == text {
-                self.restorePasteboard(pasteboard, items: snapshot)
+        let changeCount = pasteboard.changeCount
+        defer {
+            if pasteboard.changeCount == changeCount {
+                restorePasteboard(pasteboard, items: snapshot)
             }
+        }
+        try validateFocus(pid)
+        guard changeCount == pasteboard.changeCount else { throw TextInsertionError.pasteFailed }
+        try postPaste()
+        // Keep ownership until the destination has consumed the paste.
+        try await Task.sleep(for: .milliseconds(450))
+        if let field, let before, !before.contains(text),
+           let after = field.copyString(kAXValueAttribute), after == before,
+           let role = field.copyString(kAXRoleAttribute),
+           role == kAXTextFieldRole || role == kAXTextAreaRole {
+            throw TextInsertionError.pasteFailed
         }
     }
 
@@ -204,21 +195,9 @@ final class TextInsertionService {
             || app.bundleIdentifier == Bundle.main.bundleIdentifier
     }
 
-    private func isYaptype(_ element: AXUIElement) -> Bool {
-        var pid: pid_t = 0
-        AXUIElementGetPid(element, &pid)
-        return pid == ProcessInfo.processInfo.processIdentifier
-    }
 }
 
 private extension AXUIElement {
-    var fieldValue: String {
-        if let value = copyString(kAXValueAttribute) {
-            return value
-        }
-        return copyString(kAXSelectedTextAttribute) ?? ""
-    }
-
     func copyString(_ attribute: String) -> String? {
         var ref: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(self, attribute as CFString, &ref)
